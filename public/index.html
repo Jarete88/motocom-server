@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>MotoCom</title>
+<style>
+  :root { --bg:#0f1115; --card:#1a1d24; --line:#2a2f3a; --txt:#e8eaf0; --dim:#8a91a2; --acc:#ff7a1a; --ok:#2ecc71; --bad:#e74c3c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:16px/1.4 -apple-system, system-ui, Segoe UI, Roboto, sans-serif; padding: env(safe-area-inset-top) 16px 24px; }
+  h1 { font-size:22px; margin:18px 0 4px; letter-spacing:.5px; } h1 span { color:var(--acc); }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
+  label { display:block; color:var(--dim); font-size:13px; margin:8px 0 4px; }
+  input[type=text] { width:100%; font-size:20px; padding:12px; border-radius:10px; border:1px solid var(--line); background:#11141a; color:var(--txt); }
+  #room { text-transform:uppercase; letter-spacing:3px; font-weight:700; }
+  button { width:100%; font-size:20px; font-weight:700; padding:18px; border-radius:14px; border:0; margin-top:12px; color:#fff; background:var(--acc); }
+  button.sec { background:#2a2f3a; font-size:17px; padding:14px; }
+  button.mute { background:var(--bad); }
+  #status { font-weight:600; } .on { color:var(--ok); } .off { color:var(--dim); } .err { color:var(--bad); }
+  .meter { height:10px; background:#11141a; border-radius:6px; overflow:hidden; margin-top:8px; }
+  .meter div { height:100%; width:0; background:var(--dim); transition:width .08s; }
+  .meter div.tx { background:var(--ok); }
+  ul { list-style:none; padding:0; margin:0; }
+  li { display:flex; align-items:center; gap:10px; padding:10px 4px; border-bottom:1px solid var(--line); font-size:18px; }
+  li:last-child { border-bottom:0; }
+  .dot { width:14px; height:14px; border-radius:50%; background:#3a404d; flex:none; }
+  .dot.talk { background:var(--ok); box-shadow:0 0 10px var(--ok); }
+  .small { color:var(--dim); font-size:13px; }
+  input[type=range] { width:100%; }
+  .row { display:flex; gap:10px; } .row > * { flex:1; }
+  .hidden { display:none; }
+  .warn { background:#2b2112; border-color:#5a4214; font-size:14px; }
+</style>
+</head>
+<body>
+<h1>Moto<span>Com</span></h1>
+<div class="sub">Intercom de grupo por datos móviles</div>
+
+<div id="joinBox" class="card">
+  <label for="name">Tu nombre</label>
+  <input id="name" type="text" maxlength="20" autocomplete="off" placeholder="Daniel">
+  <label for="room">Código de sala</label>
+  <input id="room" type="text" maxlength="12" autocomplete="off" placeholder="RUTA1">
+  <button id="joinBtn">Entrar en la sala</button>
+</div>
+
+<div id="liveBox" class="hidden">
+  <div class="card">
+    <div>Sala <b id="roomLbl"></b> · <span id="status" class="off">—</span></div>
+    <div class="meter"><div id="meter"></div></div>
+    <div class="small" id="txLbl">Micrófono escuchando</div>
+    <div class="row">
+      <button id="muteBtn" class="sec">Silenciar micro</button>
+      <button id="leaveBtn" class="sec">Salir</button>
+    </div>
+  </div>
+  <div class="card"><ul id="peers"></ul></div>
+  <div class="card">
+    <label>Sensibilidad del micro (más alto = hace falta hablar más fuerte)</label>
+    <input id="sens" type="range" min="5" max="22" step="1" value="10">
+    <label>Volumen de los compañeros</label>
+    <input id="vol" type="range" min="0.5" max="4" step="0.1" value="1.5">
+    <button id="shareBtn" class="sec">Compartir enlace de la sala</button>
+  </div>
+  <div class="card warn">iPhone: deja Safari abierto con esta página y la pantalla encendida para que no se corte el micro. Mejor con el móvil cargando.</div>
+</div>
+
+<script src="codec.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

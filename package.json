@@ -1,0 +1,16 @@
+{
+  "name": "motocom-server",
+  "version": "0.1.0",
+  "description": "MotoCom: relay de voz para intercom de moto",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  }
+}

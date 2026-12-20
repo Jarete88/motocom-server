@@ -38,8 +38,108 @@ const MIME = {
   '.svg': 'image/svg+xml',
 };
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ShowPilot · acceso con usuario y contraseña (rutas /acceso/*)
+// Estado duradero en variables de entorno de Render (sobrevive a reinicios):
+//   SP_AUTH   = usuario:sal:hash scrypt     SP_EPOCH = contador de "cerrar sesión en todos"
+// Se escriben con la API de Render (RENDER_API_KEY + RENDER_SERVICE_ID, este último lo pone Render).
+// SP_TOKEN_SECRET: secreto para firmar sesiones (Render lo genera).
+// ─────────────────────────────────────────────────────────────────────────────
+const crypto = require('crypto');
+const https = require('https');
+const SP_ORIGINS = ['https://cue.escena.local'];
+let spAuth = process.env.SP_AUTH || '';
+let spEpoch = parseInt(process.env.SP_EPOCH || '0', 10) || 0;
+const spSecret = process.env.SP_TOKEN_SECRET || '';
+const spTries = new Map();
+
+function spRenderSet(key, value) {
+  return new Promise((resolve, reject) => {
+    const apiKey = process.env.RENDER_API_KEY, svc = process.env.RENDER_SERVICE_ID;
+    if (!apiKey || !svc) return reject(new Error('Falta RENDER_API_KEY en Render: no se puede guardar de forma permanente'));
+    const body = JSON.stringify({ value: String(value) });
+    const req = https.request({ hostname: 'api.render.com', path: `/v1/services/${svc}/env-vars/${key}`, method: 'PUT',
+      headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json', Accept: 'application/json', 'Content-Length': Buffer.byteLength(body) } }, (res) => {
+      let d = ''; res.on('data', (c) => d += c); res.on('end', () => res.statusCode < 300 ? resolve() : reject(new Error('Render API ' + res.statusCode + ': ' + d.slice(0, 120))));
+    });
+    req.on('error', reject); req.setTimeout(10000, () => req.destroy(new Error('Render API sin respuesta')));
+    req.end(body);
+  });
+}
+function spHash(pass, salt) { return crypto.scryptSync(String(pass), salt, 32).toString('hex'); }
+function spParse() { const [u, salt, hash] = spAuth.split(':'); return u && salt && hash ? { u, salt, hash } : null; }
+function spKey() { const a = spParse(); return crypto.createHmac('sha256', spSecret).update((a ? a.hash : '') + ':' + spEpoch).digest(); }
+function spSign(obj) { const b = Buffer.from(JSON.stringify(obj)).toString('base64url'); return b + '.' + crypto.createHmac('sha256', spKey()).update(b).digest('base64url'); }
+function spVerify(tok) {
+  const [b, sig] = String(tok || '').split('.'); if (!b || !sig) return null;
+  const want = crypto.createHmac('sha256', spKey()).update(b).digest('base64url');
+  if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
+  try { const o = JSON.parse(Buffer.from(b, 'base64url').toString()); return o.e === spEpoch ? o : null; } catch { return null; }
+}
+function spCheckPass(user, pass) {
+  const a = spParse(); if (!a) return false;
+  const h = spHash(pass, a.salt);
+  return String(user).trim().toLowerCase() === a.u && crypto.timingSafeEqual(Buffer.from(h), Buffer.from(a.hash));
+}
+function spLimited(ip) {
+  const now = Date.now(), r = spTries.get(ip) || { n: 0, t: now };
+  if (now - r.t > 10 * 60000) { r.n = 0; r.t = now; }
+  r.n++; spTries.set(ip, r); return r.n > 10;
+}
+async function spHandle(req, res, url) {
+  const origin = req.headers.origin || '';
+  const cors = { 'Access-Control-Allow-Origin': SP_ORIGINS.includes(origin) ? origin : SP_ORIGINS[0], 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Vary': 'Origin', 'Cache-Control': 'no-store' };
+  if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
+  const reply = (code, obj) => { res.writeHead(code, { ...cors, 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+  if (req.method !== 'POST') return reply(405, { ok: false });
+  let raw = ''; for await (const c of req) { raw += c; if (raw.length > 4096) return reply(413, { ok: false }); }
+  let m = {}; try { m = JSON.parse(raw || '{}'); } catch { return reply(400, { ok: false, error: 'Petición no válida' }); }
+  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const route = url.pathname.replace('/acceso/', '');
+  try {
+    if (route === 'estado') return reply(200, { ok: true, configured: !!spParse(), persistent: !!process.env.RENDER_API_KEY });
+    if (!spSecret) return reply(503, { ok: false, error: 'Falta SP_TOKEN_SECRET en el servidor' });
+    if (route === 'crear') {
+      if (spParse()) return reply(409, { ok: false, error: 'El usuario ya existe' });
+      const user = String(m.user || '').trim().toLowerCase(), pass = String(m.pass || '');
+      if (!/^[a-z0-9._@-]{3,40}$/.test(user)) return reply(400, { ok: false, error: 'Usuario: 3–40 letras, números o . _ - @' });
+      if (pass.length < 8) return reply(400, { ok: false, error: 'La contraseña debe tener al menos 8 caracteres' });
+      const salt = crypto.randomBytes(16).toString('hex'), val = user + ':' + salt + ':' + spHash(pass, salt);
+      await spRenderSet('SP_AUTH', val); spAuth = val;
+      log('ShowPilot · usuario creado');
+      return reply(200, { ok: true, token: spSign({ u: user, e: spEpoch, iat: Date.now(), dev: String(m.device || '').slice(0, 60) }) });
+    }
+    if (route === 'entrar') {
+      if (spLimited(ip)) return reply(429, { ok: false, error: 'Demasiados intentos. Espera unos minutos.' });
+      if (!spParse()) return reply(409, { ok: false, error: 'Todavía no hay usuario creado', setup: true });
+      if (!spCheckPass(m.user, m.pass)) return reply(401, { ok: false, error: 'Usuario o contraseña incorrectos' });
+      log('ShowPilot · inicio de sesión en ' + String(m.device || '?').slice(0, 60));
+      return reply(200, { ok: true, token: spSign({ u: spParse().u, e: spEpoch, iat: Date.now(), dev: String(m.device || '').slice(0, 60) }) });
+    }
+    if (route === 'comprobar') {
+      const t = spVerify(m.token);
+      return t ? reply(200, { ok: true, user: t.u }) : reply(401, { ok: false, error: 'La sesión se ha cerrado. Vuelve a entrar.' });
+    }
+    if (route === 'cerrar-todo' || route === 'cambiar') {
+      if (spLimited(ip)) return reply(429, { ok: false, error: 'Demasiados intentos. Espera unos minutos.' });
+      if (!spVerify(m.token) || !spCheckPass(m.user, m.pass)) return reply(401, { ok: false, error: 'Contraseña incorrecta' });
+      if (route === 'cambiar') {
+        const pass = String(m.newPass || ''); if (pass.length < 8) return reply(400, { ok: false, error: 'La nueva contraseña debe tener al menos 8 caracteres' });
+        const a = spParse(), salt = crypto.randomBytes(16).toString('hex'), val = a.u + ':' + salt + ':' + spHash(pass, salt);
+        await spRenderSet('SP_AUTH', val); spAuth = val;
+      }
+      const next = spEpoch + 1; await spRenderSet('SP_EPOCH', next); spEpoch = next;
+      log('ShowPilot · sesiones cerradas en todos los PC (' + route + ')');
+      return reply(200, { ok: true, token: spSign({ u: spParse().u, e: spEpoch, iat: Date.now(), dev: String(m.device || '').slice(0, 60) }) });
+    }
+    return reply(404, { ok: false });
+  } catch (e) { log('ShowPilot · error: ' + e.message); return reply(500, { ok: false, error: e.message }); }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/acceso/')) { spHandle(req, res, url); return; }
   if (url.pathname === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: rooms.size, clients: wss.clients.size }));

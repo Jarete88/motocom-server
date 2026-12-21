@@ -67,6 +67,15 @@ function spRenderSet(key, value) {
     req.end(body);
   });
 }
+// Los cambios de variables solo valen tras un despliegue: el servidor gratuito se duerme y al despertar
+// vuelve a las variables del último despliegue. Por eso, tras guardar, se lanza un despliegue con el Deploy Hook.
+function spRedeploy() {
+  const hook = process.env.RENDER_DEPLOY_HOOK || '';
+  if (!/^https:\/\/api\.render\.com\/deploy\//.test(hook)) { log('ShowPilot · AVISO: falta RENDER_DEPLOY_HOOK; el cambio se perderá al reiniciar'); return; }
+  const u = new URL(hook);
+  const req = https.request({ hostname: u.hostname, path: u.pathname + u.search, method: 'POST' }, (res) => { res.resume(); log('ShowPilot · despliegue para guardar cambios: ' + res.statusCode); });
+  req.on('error', (e) => log('ShowPilot · despliegue fallido: ' + e.message)); req.setTimeout(10000, () => req.destroy()); req.end();
+}
 function spHash(pass, salt) { return crypto.scryptSync(String(pass), salt, 32).toString('hex'); }
 function spParse() { const [u, salt, hash] = spAuth.split(':'); return u && salt && hash ? { u, salt, hash } : null; }
 function spKey() { const a = spParse(); return crypto.createHmac('sha256', spSecret).update((a ? a.hash : '') + ':' + spEpoch).digest(); }
@@ -98,7 +107,7 @@ async function spHandle(req, res, url) {
   const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   const route = url.pathname.replace('/acceso/', '');
   try {
-    if (route === 'estado') return reply(200, { ok: true, configured: !!spParse(), persistent: !!process.env.RENDER_API_KEY });
+    if (route === 'estado') return reply(200, { ok: true, configured: !!spParse(), persistent: !!process.env.RENDER_API_KEY && !!process.env.RENDER_DEPLOY_HOOK });
     if (!spSecret) return reply(503, { ok: false, error: 'Falta SP_TOKEN_SECRET en el servidor' });
     if (route === 'crear') {
       if (spParse()) return reply(409, { ok: false, error: 'El usuario ya existe' });
@@ -106,7 +115,7 @@ async function spHandle(req, res, url) {
       if (!/^[a-z0-9._@-]{3,40}$/.test(user)) return reply(400, { ok: false, error: 'Usuario: 3–40 letras, números o . _ - @' });
       if (pass.length < 8) return reply(400, { ok: false, error: 'La contraseña debe tener al menos 8 caracteres' });
       const salt = crypto.randomBytes(16).toString('hex'), val = user + ':' + salt + ':' + spHash(pass, salt);
-      await spRenderSet('SP_AUTH', val); spAuth = val;
+      await spRenderSet('SP_AUTH', val); spAuth = val; spRedeploy();
       log('ShowPilot · usuario creado');
       return reply(200, { ok: true, token: spSign({ u: user, e: spEpoch, iat: Date.now(), dev: String(m.device || '').slice(0, 60) }) });
     }
@@ -118,8 +127,9 @@ async function spHandle(req, res, url) {
       return reply(200, { ok: true, token: spSign({ u: spParse().u, e: spEpoch, iat: Date.now(), dev: String(m.device || '').slice(0, 60) }) });
     }
     if (route === 'comprobar') {
+      if (!spParse()) return reply(200, { ok: true, unverified: true });   // servidor sin datos: no se echa a nadie
       const t = spVerify(m.token);
-      return t ? reply(200, { ok: true, user: t.u }) : reply(401, { ok: false, error: 'La sesión se ha cerrado. Vuelve a entrar.' });
+      return t ? reply(200, { ok: true, user: t.u }) : reply(401, { ok: false, revoked: true, error: 'La sesión se ha cerrado. Vuelve a entrar.' });
     }
     if (route === 'cerrar-todo' || route === 'cambiar') {
       if (spLimited(ip)) return reply(429, { ok: false, error: 'Demasiados intentos. Espera unos minutos.' });
@@ -129,7 +139,7 @@ async function spHandle(req, res, url) {
         const a = spParse(), salt = crypto.randomBytes(16).toString('hex'), val = a.u + ':' + salt + ':' + spHash(pass, salt);
         await spRenderSet('SP_AUTH', val); spAuth = val;
       }
-      const next = spEpoch + 1; await spRenderSet('SP_EPOCH', next); spEpoch = next;
+      const next = spEpoch + 1; await spRenderSet('SP_EPOCH', next); spEpoch = next; spRedeploy();
       log('ShowPilot · sesiones cerradas en todos los PC (' + route + ')');
       return reply(200, { ok: true, token: spSign({ u: spParse().u, e: spEpoch, iat: Date.now(), dev: String(m.device || '').slice(0, 60) }) });
     }
